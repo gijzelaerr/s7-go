@@ -1,0 +1,40 @@
+# Contributing
+
+## Checks
+
+```console
+gofmt -l .                 # must print nothing
+go vet ./...
+go test ./...
+go test . -run '^$' -fuzz FuzzDecoders -fuzztime 30s
+```
+
+## The conformance corpus
+
+`cmd/s7-decode-oracle` answers the oracle protocol of
+[s7-lean](https://github.com/gijzelaerr/s7-lean)'s `conformance/v1/decode.json`.
+`CORPUS_PIN` is the s7-lean commit CI checks against and `CORPUS_KINDS` the kinds this
+port implements so far:
+
+```console
+git clone https://github.com/gijzelaerr/s7-lean .corpus
+git -C .corpus checkout "$(cat CORPUS_PIN)"
+go build -o s7-decode-oracle ./cmd/s7-decode-oracle
+python .corpus/integration/conformance.py check-oracle --kinds "$(cat CORPUS_KINDS)" ./s7-decode-oracle
+```
+
+## The emulator
+
+`integration/run.py` starts python-snap7's server emulator on a free port and runs the
+`TestEmulator*` tests against it. CI installs python-snap7 at the commit in `SNAP7_PIN`:
+
+```console
+python -m pip install "python-snap7 @ git+https://github.com/gijzelaerr/python-snap7@$(cat SNAP7_PIN)"
+python integration/run.py
+```
+
+## Behaviour
+
+python-snap7 is the behavioural reference and s7-lean's Lean model the reference for the
+codecs. Treat every byte from the network as untrusted: decoders return an error, never
+panic, and never read past their input.
