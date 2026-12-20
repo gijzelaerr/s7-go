@@ -1,0 +1,4 @@
+/s7-decode-oracle
+/s7-decode-oracle.exe
+/.corpus/
+/testdata/fuzz/

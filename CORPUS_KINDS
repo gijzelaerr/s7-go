@@ -1,0 +1,1 @@
+userdata,upload,read,blockcounts,blocklist,blockinfo,clock,dlreq,startupresp,endupresp,ctrlresp,routedtsap,enc-routedcr,enc-readclock,enc-listblocks,enc-compress,enc-copyramrom,enc-plcstop,enc-plchot,enc-plccold,enc-dlended,enc-listblocksoftype,enc-blockinfo,enc-startupload,enc-insert,enc-download,enc-szl,enc-szlnext,enc-upload,enc-endupload,enc-dbread,enc-dlfrag
