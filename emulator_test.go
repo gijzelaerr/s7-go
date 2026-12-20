@@ -263,12 +263,16 @@ func TestEmulatorUploadDownload(t *testing.T) {
 
 func TestEmulatorControl(t *testing.T) {
 	c := emulator(t)
-	for name, f := range map[string]func() error{
-		"stop": c.PLCStop, "hot": c.PLCHotStart, "cold": c.PLCColdStart,
-		"compress": c.Compress, "copy": c.CopyRAMToROM,
+	// In a fixed order that ends in RUN: later tests expect a running CPU.
+	for _, step := range []struct {
+		name string
+		f    func() error
+	}{
+		{"stop", c.PLCStop}, {"cold", c.PLCColdStart}, {"compress", c.Compress},
+		{"copy", c.CopyRAMToROM}, {"stop", c.PLCStop}, {"hot", c.PLCHotStart},
 	} {
-		if err := f(); err != nil {
-			t.Errorf("%s: %v", name, err)
+		if err := step.f(); err != nil {
+			t.Errorf("%s: %v", step.name, err)
 		}
 	}
 	if err := c.SetSessionPassword("secret"); err != nil {
