@@ -17,7 +17,14 @@
 // [Client.ReadMulti] and [Client.WriteMulti] pack several items into each request.
 // The client also reads system status lists ([Client.ReadSZL]), the clock, block lists
 // and block information, uploads and downloads blocks, starts and stops the CPU and
-// sends session passwords.
+// sends session passwords. It reads the typed SZL records python-snap7 reads
+// ([Client.CPUInfo], [Client.CPUState], [Client.CPInfo], [Client.OrderCode],
+// [Client.Protection]) and the diagnostic buffer.
+//
+// Package tag parses tag addresses in PLC4X ("DB1:10:REAL", "DB1.DBX0.3:BOOL") and nodeS7
+// ("DB1,R10", "M10.5") syntax and reads and writes their values. [Client.ReadTag],
+// [Client.WriteTag] and [Client.ReadTags] use it; ReadTags plans its requests with
+// python-snap7's read optimizer ([PlanReads]).
 //
 // The codecs (the Encode* and Decode* functions) are exported for tools and tests. They
 // treat every byte from the network as untrusted and are checked against the

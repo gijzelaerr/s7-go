@@ -32,6 +32,10 @@ defer client.Close()
 data, err := client.DBRead(1, 0, 4)          // four bytes of DB1
 err = client.DBWrite(1, 0, []byte{1, 2, 3, 4})
 state, err := client.ReadSZL(0x0424, 0)      // a system status list
+
+speed, err := client.ReadTagString("DB1:10:REAL") // typed values by address
+t, err := tag.Parse("DB1.DBX0.3:BOOL")            // PLC4X or nodeS7 syntax
+err = client.WriteTag(t, true)
 ```
 
 ## Documentation
