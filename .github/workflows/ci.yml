@@ -35,6 +35,9 @@ jobs:
       - name: Fuzz the decoders for 30 seconds
         if: runner.os == 'Linux'
         run: go test . -run '^$' -fuzz FuzzDecoders -fuzztime 30s
+      - name: Fuzz the tag parsers and value codecs for 30 seconds
+        if: runner.os == 'Linux'
+        run: go test ./tag -run '^$' -fuzz FuzzTag -fuzztime 30s
       - run: go build -o s7-decode-oracle${{ runner.os == 'Windows' && '.exe' || '' }} ./cmd/s7-decode-oracle
       - uses: actions/setup-python@v7
         with:

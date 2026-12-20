@@ -6,9 +6,12 @@ import (
 	"errors"
 	"net"
 	"os"
+	"reflect"
 	"strconv"
 	"testing"
 	"time"
+
+	"github.com/gijzelaerr/s7-go/tag"
 )
 
 // emulator connects to python-snap7's server emulator that integration/run.py starts and
@@ -273,5 +276,84 @@ func TestEmulatorControl(t *testing.T) {
 	}
 	if err := c.ClearSessionPassword(); err != nil {
 		t.Errorf("clear password: %v", err)
+	}
+}
+
+func TestEmulatorTags(t *testing.T) {
+	c := emulator(t)
+	if err := c.DBWrite(3, 0, make([]byte, 100)); err != nil {
+		t.Fatal(err)
+	}
+	tags := []string{"DB3.DBX10.3:BOOL", "DB3:12:INT", "DB3:14:REAL[2]", "DB3:22:STRING[6]", "DB3,WS40.3", "MW20:WORD", "DB3:60:DTL"}
+	values := [][]tag.Value{{true}, {int64(-1234)}, {float32(1.5), float32(-2.25)}, {"héllo"}, {"Ωmg"}, {uint64(0xBEEF)},
+		{tag.DTL{Year: 2026, Month: 12, Day: 20, Weekday: 1, Hour: 13, Minute: 14, Second: 15, Nanosecond: 123456789}}}
+	parsed := make([]tag.Tag, len(tags))
+	for i, a := range tags {
+		p, err := tag.Parse(a)
+		if err != nil {
+			t.Fatalf("parse %s: %v", a, err)
+		}
+		parsed[i] = p
+		if err := c.WriteTag(p, values[i]...); err != nil {
+			t.Fatalf("write %s: %v", a, err)
+		}
+	}
+	got, err := c.ReadTags(parsed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range tags {
+		if !reflect.DeepEqual(got[i], values[i]) {
+			t.Errorf("%s: read %v, wrote %v", tags[i], got[i], values[i])
+		}
+		one, err := c.ReadTagString(tags[i])
+		if err != nil || !reflect.DeepEqual(one, values[i]) {
+			t.Errorf("ReadTagString(%s) = %v, %v", tags[i], one, err)
+		}
+	}
+	// The other bits of a BOOL's byte are kept.
+	raw, err := c.DBRead(3, 10, 1)
+	if err != nil || raw[0] != 0x08 {
+		t.Fatalf("DB3.DBB10 = %x, %v", raw, err)
+	}
+	if err := c.DBWrite(3, 10, []byte{0xF0}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.WriteTag(parsed[0], false); err != nil {
+		t.Fatal(err)
+	}
+	if raw, _ := c.DBRead(3, 10, 1); raw[0] != 0xF0 {
+		t.Errorf("DB3.DBB10 after clearing bit 3 = %x", raw)
+	}
+}
+
+func TestEmulatorSZLRecords(t *testing.T) {
+	c := emulator(t)
+	info, err := c.CPUInfo()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("CPU info %+v", info)
+	if info.ModuleTypeName == "" {
+		t.Error("no module type name")
+	}
+	state, err := c.CPUState()
+	if err != nil || state != CPUStatusRun {
+		t.Errorf("CPU state %v, %v", state, err)
+	}
+	cp, err := c.CPInfo()
+	if err != nil || cp.MaxPDULength == 0 {
+		t.Errorf("CP info %+v, %v", cp, err)
+	}
+	oc, err := c.OrderCode()
+	if err != nil || oc.Code == "" {
+		t.Errorf("order code %+v, %v", oc, err)
+	}
+	t.Logf("order code %+v", oc)
+	if _, err := c.Protection(); err != nil {
+		t.Errorf("protection: %v", err)
+	}
+	if _, err := c.DiagnosticBuffer(); err != nil {
+		t.Logf("diagnostic buffer: %v", err)
 	}
 }
