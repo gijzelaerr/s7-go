@@ -25,7 +25,7 @@ def main() -> int:
         if len(line) != 2 or line[0] != "PORT":
             print("the emulator did not start", file=sys.stderr)
             return 1
-        env = dict(os.environ, S7_EMULATOR=f"127.0.0.1:{line[1]}")
+        env = dict(os.environ, S7_EMULATOR=f"127.0.0.1:{line[1]}", S7_PYTHON=sys.executable)
         return subprocess.call(["go", "test", "-count=1", "-run", "Emulator", "-v", "./..."], cwd=ROOT, env=env)
     finally:
         if emulator.stdin is not None:

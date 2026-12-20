@@ -21,6 +21,11 @@
 // ([Client.CPUInfo], [Client.CPUState], [Client.CPInfo], [Client.OrderCode],
 // [Client.Protection]) and the diagnostic buffer.
 //
+// [ConnectLogo], [Client.LogoRead] and [Client.LogoWrite] read and write a LOGO!'s
+// variable memory by its VM addresses (V10.3, V10, VW20, VD30). A [Partner] exchanges
+// BSEND/BRCV blocks and USEND frames with another station, actively ([ConnectPartner])
+// or passively ([AcceptPartner]).
+//
 // Package tag parses tag addresses in PLC4X ("DB1:10:REAL", "DB1.DBX0.3:BOOL") and nodeS7
 // ("DB1,R10", "M10.5") syntax and reads and writes their values. [Client.ReadTag],
 // [Client.WriteTag] and [Client.ReadTags] use it; ReadTags plans its requests with
