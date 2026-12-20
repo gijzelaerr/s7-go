@@ -26,6 +26,10 @@
 // BSEND/BRCV blocks and USEND frames with another station, actively ([ConnectPartner])
 // or passively ([AcceptPartner]).
 //
+// [ConnectPPI] talks to an S7-200 over the PPI serial bus through a [PPITransport] on any
+// serial port the caller opens. [Discover] and [Identify] find PROFINET devices with DCP
+// Identify; [OpenDCP] opens the raw Ethernet socket they need on Linux.
+//
 // Package tag parses tag addresses in PLC4X ("DB1:10:REAL", "DB1.DBX0.3:BOOL") and nodeS7
 // ("DB1,R10", "M10.5") syntax and reads and writes their values. [Client.ReadTag],
 // [Client.WriteTag] and [Client.ReadTags] use it; ReadTags plans its requests with
