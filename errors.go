@@ -61,6 +61,10 @@ func connectionError(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", ErrConnection, fmt.Sprintf(format, args...))
 }
 
+func timeoutError(format string, args ...any) error {
+	return fmt.Errorf("%w: %s", ErrTimeout, fmt.Sprintf(format, args...))
+}
+
 func protocolError(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", ErrProtocol, fmt.Sprintf(format, args...))
 }
