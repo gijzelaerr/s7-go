@@ -30,6 +30,10 @@
 // serial port the caller opens. [Discover] and [Identify] find PROFINET devices with DCP
 // Identify; [OpenDCP] opens the raw Ethernet socket they need on Linux.
 //
+// Package server is an S7 server emulator, a port of python-snap7's: it serves registered
+// memory areas, SZL lists, the clock, block lists, uploads, downloads and CPU control to
+// any S7 client, for tests without a PLC.
+//
 // Package tag parses tag addresses in PLC4X ("DB1:10:REAL", "DB1.DBX0.3:BOOL") and nodeS7
 // ("DB1,R10", "M10.5") syntax and reads and writes their values. [Client.ReadTag],
 // [Client.WriteTag] and [Client.ReadTags] use it; ReadTags plans its requests with

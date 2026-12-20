@@ -11,7 +11,7 @@ outside the standard library. Its codecs are checked against the conformance cor
 
 > [!WARNING]
 > This is an unofficial implementation, not a Siemens product, and it has been tested
-> against the python-snap7 emulator only. Use it only with an isolated,
+> against the python-snap7 emulator and its own emulator only. Use it only with an isolated,
 > non-safety-critical controller.
 
 ## Install
@@ -37,6 +37,18 @@ speed, err := client.ReadTagString("DB1:10:REAL") // typed values by address
 t, err := tag.Parse("DB1.DBX0.3:BOOL")            // PLC4X or nodeS7 syntax
 err = client.WriteTag(t, true)
 ```
+
+The `server` package is an S7 server emulator for tests without a PLC:
+
+```go
+srv := server.New()
+srv.RegisterArea(server.AreaDB, 1, make([]byte, 100))
+addr, err := srv.Start("127.0.0.1:0")
+defer srv.Stop()
+```
+
+LOGO! (`ConnectLogo`), Partner (BSEND/BRCV and USEND), S7-200 over PPI and PROFINET DCP
+discovery are covered too; see the package documentation.
 
 ## Documentation
 
