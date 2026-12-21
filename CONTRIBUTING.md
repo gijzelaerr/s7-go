@@ -33,6 +33,17 @@ python -m pip install "python-snap7 @ git+https://github.com/gijzelaerr/python-s
 python integration/run.py
 ```
 
+## Native Snap7
+
+`integration/snap7_compat.py` (Linux and macOS, needs a C++ compiler and git) clones
+[Snap7](https://github.com/davenardella/snap7) at a pinned revision, builds it with the harness in
+`integration/native_snap7/`, and runs Snap7's client against the Go server and `s7-cli` against Snap7's server.
+Every check must pass; CI runs it on Linux.
+
+```console
+python integration/snap7_compat.py
+```
+
 ## Behaviour
 
 python-snap7 is the behavioural reference and s7-lean's Lean model the reference for the

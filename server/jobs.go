@@ -511,7 +511,11 @@ func szlData(cpu byte, id int) ([]byte, bool) {
 		}
 		return cat(be16(20), be16(1), be16(event), []byte{0xFF, cpu}, make([]byte, 16)), true
 	case 0x0000:
-		return []byte{0x00, 0x00, 0x00, 0x11, 0x00, 0x1C, 0x01, 0x31, 0x02, 0x32, 0x04, 0x24}, true
+		// LENTHDR 2, N_DR 7, the IDs
+		return cat(be16(2), be16(7), []byte{0x00, 0x00, 0x00, 0x11, 0x00, 0x1C, 0x00, 0xA0, 0x01, 0x31, 0x02, 0x32, 0x04, 0x24}), true
+	case 0x00A0:
+		// the diagnostic buffer: one record, event 0x4302 at 2024-01-01 00:00:00.000 (a Monday)
+		return cat(be16(20), be16(1), be16(0x4302), make([]byte, 10), []byte{0x24, 0x01, 0x01, 0, 0, 0, 0, 0x02}), true
 	}
 	return nil, false
 }
@@ -742,6 +746,7 @@ type downloadState struct {
 	blockNum int
 	data     []byte
 	maxSize  int
+	mc7      int // the MC7 size the request declared
 	phase    phase
 	sequence int
 }
@@ -775,14 +780,19 @@ func startUpload(s state, sequence int, p []byte) []byte {
 		return errorReply(sequence, 0xD209)
 	}
 	s.ses.upload = &uploadState{blockNum: num}
-	return ackData(sequence, cat([]byte{0x1D, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0}, digits5(len(a.Data)+36)), nil)
+	return ackData(sequence, cat([]byte{0x1D, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0}, digits5(36+len(a.Data)+blockFooterSize)), nil)
 }
 
+// blockFooterSize is the footer an uploaded block ends with: Snap7's TS7BlockFooter (src/core/s7_types.h in
+// davenardella/snap7).
+const blockFooterSize = 56
+
+// compactHeader is the 36-byte header of a block with size bytes of MC7 code and the footer.
 func compactHeader(blockNum, size int) ([]byte, bool) {
 	if blockNum > 65535 || size > 65535 {
 		return nil, false
 	}
-	return cat([]byte{0, 0, 1, 0, 5, 0x0A}, be16(blockNum), be32(size+36), make([]byte, 22), be16(size)), true
+	return cat([]byte{0, 0, 1, 0, 5, 0x0A}, be16(blockNum), be32(36+size+blockFooterSize), make([]byte, 22), be16(size)), true
 }
 
 func upload(s state, sequence int, p []byte) []byte {
@@ -790,14 +800,15 @@ func upload(s state, sequence int, p []byte) []byte {
 	if u == nil || !(len(p) == 8 && p[0] == 0x1E && p[7] == 1) {
 		return errorReply(sequence, 0x8104)
 	}
-	var block []byte
+	var code []byte
 	if a := s.mem.lookup(AreaDB, u.blockNum); a != nil {
-		block = a.Data
+		code = a.Data
 	}
+	block := cat(code, make([]byte, blockFooterSize))
 	h := []byte{}
 	if u.offset == 0 {
 		var ok bool
-		if h, ok = compactHeader(u.blockNum, len(block)); !ok {
+		if h, ok = compactHeader(u.blockNum, len(code)); !ok {
 			return errorReply(sequence, 0x8000)
 		}
 	}
@@ -820,7 +831,7 @@ func endUpload(s state, sequence int, p []byte) []byte {
 	if a == nil {
 		return errorReply(sequence, 0x8000)
 	}
-	if u.offset < len(a.Data) {
+	if u.offset < len(a.Data)+blockFooterSize {
 		return errorReply(sequence, 0x8104)
 	}
 	s.ses.upload = nil
@@ -839,11 +850,26 @@ func requestDownload(s state, sequence int, p, dataSec []byte) []byte {
 		return errorReply(sequence, 0x8104)
 	}
 	a := s.mem.lookup(AreaDB, num)
-	if a == nil || declared > len(a.Data) || mc7 > declared {
+	// Bytes that fit the DB are stored as they are; a larger download must be a block whose MC7 code fits.
+	if a == nil || mc7 > declared || !(declared <= len(a.Data) || (mc7 <= len(a.Data) && declared >= mc7+36)) {
 		return errorReply(sequence, 0x8104)
 	}
-	s.ses.download = &downloadState{blockNum: num, maxSize: declared, phase: phaseStartAck, sequence: sequence}
+	s.ses.download = &downloadState{blockNum: num, maxSize: declared, mc7: mc7, phase: phaseStartAck, sequence: sequence}
 	return ackData(sequence, []byte{0x1A}, nil)
+}
+
+// isBlock reports whether downloaded bytes are a DB block: a compact header (format 1, language DB) declaring mc7
+// bytes of MC7 code, which the bytes hold after the header.
+func isBlock(data []byte, mc7 int) bool {
+	return len(data) >= 36+mc7 && data[2] == 1 && data[4] == 5 && val16(data, 34) == mc7
+}
+
+// downloadedBytes is what a download stores at the start of its DB: a block's MC7 code, other bytes as they are.
+func downloadedBytes(d *downloadState) []byte {
+	if isBlock(d.data, d.mc7) {
+		return d.data[36 : 36+d.mc7]
+	}
+	return d.data
 }
 
 func serviceRequest(d *downloadState, function byte) []byte {
@@ -882,10 +908,12 @@ func downloadResponse(s state, pdu []byte) []byte {
 	}
 	switch d.phase {
 	case phaseFinish:
-		if !bytes.Equal(params, []byte{0x1C}) || len(data) != 0 || s.mem.lookup(AreaDB, d.blockNum) == nil || len(d.data) != d.maxSize {
+		a := s.mem.lookup(AreaDB, d.blockNum)
+		stored := downloadedBytes(d)
+		if !bytes.Equal(params, []byte{0x1C}) || len(data) != 0 || a == nil || len(d.data) != d.maxSize || len(stored) > len(a.Data) {
 			return refuse()
 		}
-		s.mem.update(AreaDB, d.blockNum, func(b []byte) []byte { return replaceAt(b, 0, d.data) })
+		s.mem.update(AreaDB, d.blockNum, func(b []byte) []byte { return replaceAt(b, 0, stored) })
 		s.ses.download = nil
 		return nil
 	case phaseFragment:
