@@ -96,3 +96,14 @@ jobs:
         run: |
           go build -o bin/ ./cmd/s7-cli
           python integration/cli.py
+
+  snap7:
+    name: Against native Snap7
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+      - name: Snap7's client against the Go server, s7-cli against Snap7's server
+        run: python3 integration/snap7_compat.py

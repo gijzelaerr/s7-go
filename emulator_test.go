@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"reflect"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -181,8 +182,9 @@ func TestEmulatorSZL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ids) == 0 {
-		t.Fatal("no SZL ids")
+	// the IDs after the partial-list header, the diagnostic buffer among them
+	if len(ids) != 7 || ids[0] != 0x0000 || !slices.Contains(ids, 0x00A0) {
+		t.Fatalf("SZL ids % x", ids)
 	}
 	szl, err := c.ReadSZL(0x0424, 0)
 	if err != nil {
@@ -239,11 +241,23 @@ func TestEmulatorUploadDownload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(full) < 36 {
-		t.Fatalf("full upload of %d bytes", len(full))
-	}
-	if _, err := c.Upload(1); err != nil {
+	code, err := c.Upload(1)
+	if err != nil {
 		t.Fatal(err)
+	}
+	// compact header, the DB bytes as MC7 code, the 56-byte footer
+	if len(full) != 36+len(code)+56 || int(full[34])<<8|int(full[35]) != len(code) || !bytes.Equal(full[36:36+len(code)], code) {
+		t.Fatalf("full upload of %d bytes, MC7 code of %d", len(full), len(code))
+	}
+	// The uploaded block is larger than its DB and downloads back: the DB gets its MC7 code.
+	if err := c.DBWrite(1, 0, make([]byte, 16)); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Download(full, 1); err != nil {
+		t.Fatalf("download the uploaded block: %v", err)
+	}
+	if again, err := c.Upload(1); err != nil || !bytes.Equal(again, code) {
+		t.Fatalf("DB1 after downloading its block: %v", err)
 	}
 	block := make([]byte, 100)
 	for i := range block {
@@ -357,7 +371,7 @@ func TestEmulatorSZLRecords(t *testing.T) {
 	if _, err := c.Protection(); err != nil {
 		t.Errorf("protection: %v", err)
 	}
-	if _, err := c.DiagnosticBuffer(); err != nil {
-		t.Logf("diagnostic buffer: %v", err)
+	if entries, err := c.DiagnosticBuffer(); err != nil || len(entries) != 1 || entries[0].EventID != 0x4302 {
+		t.Errorf("diagnostic buffer %+v, %v", entries, err)
 	}
 }

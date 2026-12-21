@@ -706,8 +706,8 @@ func (c *Client) FullUpload(t BlockType, number int) ([]byte, error) {
 	return data, nil
 }
 
-// Upload uploads a data block's MC7 code: the block without its 36-byte compact header,
-// as python-snap7's upload returns it.
+// Upload uploads a data block's MC7 code: as many bytes after the 36-byte compact header as
+// the header declares (a footer follows them), as python-snap7's upload returns it.
 func (c *Client) Upload(number int) ([]byte, error) {
 	data, err := c.FullUpload(BlockDB, number)
 	if err != nil {
@@ -716,7 +716,11 @@ func (c *Client) Upload(number int) ([]byte, error) {
 	if len(data) < 36 {
 		return nil, protocolError("first upload response is missing its compact block header")
 	}
-	return data[36:], nil
+	size := int(binary.BigEndian.Uint16(data[34:36]))
+	if 36+size > len(data) {
+		return nil, protocolError("uploaded block declares %d bytes of MC7 code but holds %d", size, len(data)-36)
+	}
+	return data[36 : 36+size], nil
 }
 
 // Download downloads a data block. A negative number takes it from the block header

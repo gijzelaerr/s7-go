@@ -3,3 +3,4 @@
 /.corpus/
 /testdata/fuzz/
 /bin/
+/.snap7-compat/
