@@ -53,17 +53,23 @@ func TestStringCodecs(t *testing.T) {
 	}
 }
 
-func TestParseForceTable(t *testing.T) {
-	raw := []byte{0, 8, 0, 2, // LENTHDR, N_DR
-		0, 0x82, 0, 20, 3, 1, 0, 0,
-		0, 0x81, 1, 0, 7, 0, 0, 0,
-		0xFF} // a short tail is ignored
-	want := []ForceEntry{{Area: 0x82, ByteOffset: 20, Bit: 3, Value: true}, {Area: 0x81, ByteOffset: 256, Bit: 7}}
-	if got := ParseForceTable(raw); !reflect.DeepEqual(got, want) {
-		t.Fatalf("%+v", got)
+func TestParseProcessImagePartitions(t *testing.T) {
+	raw := []byte{0, 4, 0, 2, // LENTHDR, N_DR
+		0, 0x03, 1, 0,
+		3, 0x0C, 61, 0xAA, // the reserved byte is not read
+		0xFF} // bytes after the records are ignored
+	want := []ProcessImagePartition{{Partition: 0, Usage: 3, OB: 1}, {Partition: 3, Usage: 0x0C, OB: 61}}
+	got, err := ParseProcessImagePartitions(raw)
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("%+v %v", got, err)
 	}
-	if got := ParseForceTable([]byte{0, 8}); got != nil {
-		t.Fatalf("short: %+v", got)
+	if got, err := ParseProcessImagePartitions([]byte{0, 4, 0, 0}); err != nil || len(got) != 0 {
+		t.Fatalf("empty: %+v %v", got, err)
+	}
+	for _, bad := range [][]byte{nil, {0, 4, 0}, {0, 8, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 4, 0, 2, 0, 0, 0, 0}, {0, 4, 0, 1, 0, 0, 0}} {
+		if _, err := ParseProcessImagePartitions(bad); !errors.Is(err, ErrProtocol) {
+			t.Errorf("% x: %v", bad, err)
+		}
 	}
 }
 
@@ -167,12 +173,12 @@ func TestEmulatorForce(t *testing.T) {
 	if err := c.ForceBit(AreaPA, 0, 8, true); !errors.Is(err, ErrInvalidArgument) {
 		t.Errorf("bit 8: %v", err)
 	}
-	// Neither emulator serves SZL 0x0025: the table is empty and the connection stays usable.
-	table, err := c.ReadForceTable()
-	if err != nil || len(table) != 0 {
-		t.Fatalf("force table %+v %v", table, err)
+	// Neither emulator serves SZL 0x0025, like an S7-1200/1500: the refusal is an error and
+	// the connection stays usable.
+	if table, err := c.ReadProcessImagePartitions(); !errors.Is(err, ErrPLC) {
+		t.Fatalf("process image partitions %+v %v", table, err)
 	}
 	if got := read(AreaPA); got != 0x01 {
-		t.Fatalf("PA20 after the force table %02x", got)
+		t.Fatalf("PA20 after the process image partitions %02x", got)
 	}
 }
