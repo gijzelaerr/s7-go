@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.1.0 (2026-12-21)
+
 First release: a pure-Go port of python-snap7.
 
 - `Client`: area, multi-variable and chunked reads and writes, SZL and the typed SZL records, clock, block
