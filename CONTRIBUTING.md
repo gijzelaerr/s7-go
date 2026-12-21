@@ -38,3 +38,10 @@ python integration/run.py
 python-snap7 is the behavioural reference and s7-lean's Lean model the reference for the
 codecs. Treat every byte from the network as untrusted: decoders return an error, never
 panic, and never read past their input.
+
+## Releases
+
+Rename the `Unreleased` section of `CHANGELOG.md` to `vX.Y.Z (date)`, merge, and push the tag `vX.Y.Z`. The
+`Release` workflow runs the tests, builds `s7-cli` for Linux, macOS and Windows on amd64 and arm64, and
+publishes a GitHub release with the binaries, `SHA256SUMS` and that changelog section as notes. The Go module
+proxy picks the tag up by itself.
