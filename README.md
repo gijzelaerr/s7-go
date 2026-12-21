@@ -18,6 +18,7 @@ outside the standard library. Its codecs are checked against the conformance cor
 
 ```console
 go get github.com/gijzelaerr/s7-go
+go install github.com/gijzelaerr/s7-go/cmd/s7-cli@latest   # the command-line tool
 ```
 
 ## Quick start
@@ -33,6 +34,7 @@ data, err := client.DBRead(1, 0, 4)          // four bytes of DB1
 err = client.DBWrite(1, 0, []byte{1, 2, 3, 4})
 state, err := client.ReadSZL(0x0424, 0)      // a system status list
 
+n, err := client.DBReadInt(1, 4)                  // typed DB access, as python-snap7's db_read_int
 speed, err := client.ReadTagString("DB1:10:REAL") // typed values by address
 t, err := tag.Parse("DB1.DBX0.3:BOOL")            // PLC4X or nodeS7 syntax
 err = client.WriteTag(t, true)
@@ -50,10 +52,19 @@ defer srv.Stop()
 LOGO! (`ConnectLogo`), Partner (BSEND/BRCV and USEND), S7-200 over PPI and PROFINET DCP
 discovery are covered too; see the package documentation.
 
+`s7-cli` follows the command-line contract of s7-lean (`docs/CLI.md`): it is read-only unless
+`--allow-write` is given.
+
+```console
+s7-cli --host 192.168.0.1 --slot 1 read db 1 0 --as i16
+s7-cli --host 192.168.0.1 --slot 1 info
+```
+
 ## Documentation
 
 - [Package documentation](https://pkg.go.dev/github.com/gijzelaerr/s7-go)
 - [Contributing](CONTRIBUTING.md): tests, the emulator and the conformance corpus
+- [Changelog](CHANGELOG.md)
 
 ## Related projects
 

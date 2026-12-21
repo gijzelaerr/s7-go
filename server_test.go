@@ -40,6 +40,7 @@ func TestGoServer(t *testing.T) {
 		"SZL": TestEmulatorSZL, "Clock": TestEmulatorClock, "Blocks": TestEmulatorBlocks,
 		"UploadDownload": TestEmulatorUploadDownload, "Control": TestEmulatorControl,
 		"Tags": TestEmulatorTags, "SZLRecords": TestEmulatorSZLRecords, "Logo": TestEmulatorLogo,
+		"Typed": TestEmulatorTyped, "Force": TestEmulatorForce,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("S7_EMULATOR", startGoServer(t))
