@@ -7,6 +7,12 @@
   SZL. `ReadProcessImagePartitions` (SZL 0x0025), `ReadOBProcessImagePartitions` (SZL 0x0225) and
   `ParseProcessImagePartitions` read it as python-snap7's `read_process_image_partitions` does, and return the
   CPU's refusal as an error (S7-1200 and S7-1500 CPUs refuse it).
+- Native Snap7 features: asynchronous calls (`AsDBRead` and the other `As*` methods return an `AsyncJob` with
+  `Done`, `Completed` and `Wait`; `SetAsCallback`), `Client.ExecTime`, and `DecodePgBlockInfo` (Snap7's
+  `Cli_GetPgBlockInfo` layout).
+- Server: Snap7's event set and queue (`SetEventsCallback`, `SetReadEventsCallback`, `PickEvent`, `ClearEvents`,
+  `Event.Text`), event and log masks (`Mask`, `SetMask`), `LockArea`/`UnlockArea`, `SetRWAreaCallback` and
+  `SetMaxClients`.
 - Server: SZL 0x0000 now lists its IDs with the SZL header, and SZL 0x00A0 returns one diagnostic buffer entry, as
   native Snap7's client expects.
 - Server: an uploaded block ends with Snap7's 56-byte footer, so Snap7's `Cli_GetPgBlockInfo` and `Cli_Download`

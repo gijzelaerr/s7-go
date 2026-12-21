@@ -8,6 +8,7 @@ import (
 	"net"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -62,6 +63,9 @@ type Client struct {
 	reference uint16
 	pdu       int
 	opts      Options
+	execTime  atomic.Int64 // nanoseconds
+	asMu      sync.Mutex
+	onDone    func(op Op, err error)
 }
 
 // Connect connects to the PLC at host (a name or IP address) in the given rack and slot.
@@ -141,6 +145,13 @@ func (c *Client) Connected() bool {
 	defer c.mu.Unlock()
 	return c.conn != nil
 }
+
+// ExecTime is how long the last Read, Write, ReadMulti or WriteMulti (and the functions
+// built on them: ReadArea, DBRead, ...) or the last asynchronous job took, as Snap7's
+// Cli_GetExecTime reports it.
+func (c *Client) ExecTime() time.Duration { return time.Duration(c.execTime.Load()) }
+
+func (c *Client) timed(start time.Time) { c.execTime.Store(int64(time.Since(start))) }
 
 // PDULength is the PDU length the PLC agreed to.
 func (c *Client) PDULength() int { return c.pdu }
@@ -252,6 +263,11 @@ func addressStep(wl WordLen) int {
 // Read reads an item, in as many requests as the PDU length needs. BIT items are read
 // one bit per request and returned one byte per bit.
 func (c *Client) Read(item Item) ([]byte, error) {
+	defer c.timed(time.Now())
+	return c.readUntimed(item)
+}
+
+func (c *Client) readUntimed(item Item) ([]byte, error) {
 	wl := item.wordLen()
 	if err := checkAddressRange(item.Start, wl, item.Count); err != nil {
 		return nil, err
@@ -286,6 +302,11 @@ func (c *Client) Read(item Item) ([]byte, error) {
 // Write writes data to an item (its Count is taken from the data), in as many requests
 // as the PDU length needs.
 func (c *Client) Write(item Item, data []byte) error {
+	defer c.timed(time.Now())
+	return c.writeUntimed(item, data)
+}
+
+func (c *Client) writeUntimed(item Item, data []byte) error {
 	wl := item.wordLen()
 	if len(data) == 0 || len(data)%wl.Size() != 0 {
 		return invalidArgument("write data length %d is not a whole number of %d-byte elements", len(data), wl.Size())
@@ -407,6 +428,11 @@ func (c *Client) DBFill(db int, filler byte, size int) error {
 // their order. An item the PLC refuses carries its return code in its result; the others
 // still have their data. Each item must fit one request on its own.
 func (c *Client) ReadMulti(items []Item) ([]ItemResult, error) {
+	defer c.timed(time.Now())
+	return c.readMultiUntimed(items)
+}
+
+func (c *Client) readMultiUntimed(items []Item) ([]ItemResult, error) {
 	for _, it := range items {
 		if it.Count < 1 {
 			return nil, invalidArgument("count must be positive")
@@ -452,6 +478,11 @@ func (c *Client) ReadMulti(items []Item) ([]ItemResult, error) {
 // WriteMulti writes several items in as few requests as the PDU length allows, keeping
 // their order, and returns each item's result.
 func (c *Client) WriteMulti(items []WriteItem) ([]ItemResult, error) {
+	defer c.timed(time.Now())
+	return c.writeMultiUntimed(items)
+}
+
+func (c *Client) writeMultiUntimed(items []WriteItem) ([]ItemResult, error) {
 	for _, it := range items {
 		wl := it.wordLen()
 		if len(it.Data) == 0 || len(it.Data)%wl.Size() != 0 {
