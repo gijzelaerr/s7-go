@@ -18,13 +18,27 @@ const (
 // Server is an S7 server emulator on TCP. Register memory areas, then Start it.
 // Every client shares the areas and the CPU state; uploads and downloads are per client.
 type Server struct {
-	mu      sync.Mutex
-	mem     memory
-	cpu     byte
-	ln      net.Listener
-	conns   map[net.Conn]struct{}
-	wg      sync.WaitGroup
-	closing bool
+	mu       sync.Mutex
+	mem      memory
+	cpu      byte
+	ln       net.Listener
+	conns    map[net.Conn]struct{}
+	wg       sync.WaitGroup
+	closing  bool
+	locked   map[areaKey]bool
+	areaFree *sync.Cond // on mu: an area was unlocked
+
+	eventMu    sync.Mutex // the queue, the masks and the callbacks
+	queue      []Event
+	eventMask  uint32
+	logMask    uint32
+	onEvent    func(Event)
+	onRead     func(Event)
+	callbackMu sync.Mutex // one event callback at a time; taken before eventMu
+	rwMu       sync.Mutex // one rw callback at a time; taken before mu
+	onRW       RWAreaCallback
+
+	maxClients int
 
 	// Now gives the clock the server reports; time.Now by default.
 	Now func() time.Time
@@ -35,7 +49,12 @@ type Server struct {
 }
 
 // New makes a server in RUN with no areas.
-func New() *Server { return &Server{cpu: CPURun, conns: map[net.Conn]struct{}{}} }
+func New() *Server {
+	s := &Server{cpu: CPURun, conns: map[net.Conn]struct{}{}, locked: map[areaKey]bool{},
+		maxClients: DefaultMaxClients, eventMask: 0xFFFFFFFF, logMask: 0xFFFFFFFF}
+	s.areaFree = sync.NewCond(&s.mu)
+	return s
+}
 
 // RegisterArea registers a memory area: code is AreaDB, AreaMK, AreaPE, AreaPA, AreaCT or
 // AreaTM, index the DB number (0 for the other areas). The server keeps its own copy.
@@ -90,6 +109,18 @@ func (s *Server) SetArea(code byte, index, start int, data []byte) bool {
 	return true
 }
 
+// SetMaxClients sets the most clients served at once (DefaultMaxClients at first); one
+// more is refused with an EvcClientNoRoom event. n must be at least 1.
+func (s *Server) SetMaxClients(n int) error {
+	if n < 1 {
+		return errors.New("server: max clients must be at least 1")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.maxClients = n
+	return nil
+}
+
 // CPUState is CPURun or CPUStop.
 func (s *Server) CPUState() byte {
 	s.mu.Lock()
@@ -109,6 +140,7 @@ func (s *Server) SetCPUState(state byte) {
 func (s *Server) Start(address string) (net.Addr, error) {
 	ln, err := net.Listen("tcp", address)
 	if err != nil {
+		s.emitCode(EvcListenerCannotStart, 0)
 		return nil, err
 	}
 	s.mu.Lock()
@@ -116,6 +148,7 @@ func (s *Server) Start(address string) (net.Addr, error) {
 	s.mu.Unlock()
 	s.wg.Add(1)
 	go s.accept(ln)
+	s.emitCode(EvcServerStarted, 0)
 	return ln.Addr(), nil
 }
 
@@ -133,6 +166,9 @@ func (s *Server) Stop() error {
 		err = ln.Close()
 	}
 	s.wg.Wait()
+	if ln != nil {
+		s.emitCode(EvcServerStopped, 0)
+	}
 	return err
 }
 
@@ -143,22 +179,31 @@ func (s *Server) accept(ln net.Listener) {
 		if err != nil {
 			return
 		}
+		sender := senderOf(conn.RemoteAddr())
 		s.mu.Lock()
 		if s.closing {
 			s.mu.Unlock()
 			_ = conn.Close()
 			return
 		}
+		if len(s.conns) >= s.maxClients {
+			s.mu.Unlock()
+			s.emitCode(EvcClientNoRoom, sender)
+			_ = conn.Close()
+			continue
+		}
 		s.conns[conn] = struct{}{}
 		s.mu.Unlock()
+		s.emitCode(EvcClientAdded, sender)
 		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
-			s.handleClient(conn)
+			s.handleClient(conn, sender)
 			s.mu.Lock()
 			delete(s.conns, conn)
 			s.mu.Unlock()
 			_ = conn.Close()
+			s.emitCode(EvcClientDisconnected, sender)
 		}()
 	}
 }
@@ -190,7 +235,7 @@ func (s *Server) clock() Clock {
 	return Clock{t.Year(), int(t.Month()), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond() / 1e6, int(t.Weekday()) + 1}
 }
 
-func (s *Server) handleClient(conn net.Conn) {
+func (s *Server) handleClient(conn net.Conn, sender uint32) {
 	src := &connStream{conn: conn, timeout: s.Timeout}
 	payload, ok := readTPKT(src, false)
 	if !ok {
@@ -214,15 +259,23 @@ func (s *Server) handleClient(conn net.Conn) {
 			if dc != nil {
 				_, _ = conn.Write(dc)
 			}
-			if src.err != nil && !errors.Is(src.err, io.EOF) && s.Logger != nil {
-				s.Logger.Debug("S7 client connection ended", "remote", conn.RemoteAddr(), "error", src.err)
+			if src.err != nil && !errors.Is(src.err, io.EOF) && !errors.Is(src.err, net.ErrClosed) {
+				if s.Logger != nil {
+					s.Logger.Debug("S7 client connection ended", "remote", conn.RemoteAddr(), "error", src.err)
+				}
+				s.emitCode(EvcClientException, sender)
 			}
 			return
 		}
 		now := s.clock()
+		var pending []Event
 		s.mu.Lock()
-		frames := serve(now, state{cpu: &s.cpu, mem: s.mem, ses: ses}, pdu)
+		frames := serve(now, state{cpu: &s.cpu, mem: s.mem, ses: ses, hooks: s.clientHooks(sender, &pending)}, pdu)
 		s.mu.Unlock()
+		// the events first, as python-snap7 sends them: a client that has its reply finds them delivered
+		for _, e := range pending {
+			s.emit(e)
+		}
 		for _, f := range frames {
 			b, ok := sendFrame(f)
 			if !ok {

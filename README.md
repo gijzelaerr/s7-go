@@ -52,6 +52,10 @@ defer srv.Stop()
 LOGO! (`ConnectLogo`), Partner (BSEND/BRCV and USEND), S7-200 over PPI and PROFINET DCP
 discovery are covered too; see the package documentation.
 
+Native Snap7's extras are there as well: asynchronous calls (`client.AsDBRead(...)` returns a job to `Wait` on),
+`client.ExecTime()`, offline block parsing (`s7.DecodePgBlockInfo`), and server events, masks, area locks,
+a read/write area callback and a client limit.
+
 `s7-cli` follows the command-line contract of s7-lean (`docs/CLI.md`): it is read-only unless
 `--allow-write` is given.
 

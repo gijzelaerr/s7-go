@@ -154,6 +154,93 @@ func writeBit(m memory, code byte, index, start, bit int, w []byte) byte {
 	return 0xFF
 }
 
+// Access is one item a client read or wrote, or tried to: the wire area code, the DB
+// number (0 for the other areas), the first byte, the bit of a BIT item, the size in bytes,
+// the word length and the item's return code (0xFF: success).
+type Access struct {
+	Write   bool
+	Area    byte
+	Index   int
+	Start   int
+	Bit     int
+	Size    int
+	WordLen byte
+	Result  byte
+}
+
+// hooks are the calls the job handling makes for each read or write item; any may be nil.
+// before runs just before the area is looked up (the area locks wait there), and memory
+// then gives the areas as they are now. rw, when set, serves items instead of the areas: a
+// read fills data (for a BIT item, the whole byte at Start), a write gets the bytes (for a
+// BIT item, one byte holding 0 or 1); false answers "object does not exist". after sees
+// each answered item.
+type hooks struct {
+	before func(code byte, index int)
+	memory func() memory
+	rw     func(a Access, data []byte) bool
+	after  func(a Access)
+}
+
+func (sp spec) access(write bool, size int, result byte) Access {
+	return Access{Write: write, Area: sp.area, Index: sp.db, Start: sp.start, Bit: sp.bit, Size: size, WordLen: sp.wordLen, Result: result}
+}
+
+// prepare runs the before hook and gives the areas to use.
+func (h *hooks) prepare(m memory, sp spec) memory {
+	if h == nil {
+		return m
+	}
+	if h.before != nil {
+		h.before(sp.area, sp.db)
+	}
+	if h.memory != nil {
+		return h.memory()
+	}
+	return m
+}
+
+func (h *hooks) done(sp spec, write bool, size int, rc byte) {
+	if h != nil && h.after != nil {
+		h.after(sp.access(write, size, rc))
+	}
+}
+
+func readItem(m memory, h *hooks, sp spec) (byte, []byte) {
+	m = h.prepare(m, sp)
+	count := byteCount(sp.wordLen, sp.count)
+	if h != nil && h.rw != nil {
+		if count > 65535 {
+			return 0x05, nil
+		}
+		data := make([]byte, count)
+		if !h.rw(sp.access(false, count, 0xFF), data) {
+			return 0x0A, nil
+		}
+		return 0xFF, data
+	}
+	return readArea(m, sp.area, sp.db, sp.start, count)
+}
+
+func writeAny(m memory, h *hooks, sp spec, w []byte) byte {
+	m = h.prepare(m, sp)
+	if h != nil && h.rw != nil {
+		if sp.wordLen == 0x01 {
+			if len(w) == 0 {
+				return 0x07
+			}
+			w = []byte{w[0] & 1}
+		}
+		if !h.rw(sp.access(true, len(w), 0xFF), append([]byte(nil), w...)) {
+			return 0x0A
+		}
+		return 0xFF
+	}
+	if sp.wordLen == 0x01 {
+		return writeBit(m, sp.area, sp.db, sp.start, sp.bit, w)
+	}
+	return writeItem(m, sp.area, sp.db, sp.start, w)
+}
+
 type spec struct {
 	wordLen byte
 	count   int
@@ -251,8 +338,9 @@ func ackData(sequence int, parameters, data []byte) []byte {
 
 func bitOf(b byte, bit int) byte { return b >> bit & 1 }
 
-func readItemBytes(m memory, s spec, last bool) ([]byte, bool) {
-	rc, data := readArea(m, s.area, s.db, s.start, byteCount(s.wordLen, s.count))
+func readItemBytes(m memory, h *hooks, s spec, last bool) ([]byte, bool) {
+	rc, data := readItem(m, h, s)
+	h.done(s, false, byteCount(s.wordLen, s.count), rc)
 	if rc != 0xFF {
 		return []byte{rc, 0, 0, 0}, true
 	}
@@ -277,7 +365,7 @@ func readItemBytes(m memory, s spec, last bool) ([]byte, bool) {
 	return out, true
 }
 
-func handleRead(m memory, r request) []byte {
+func handleRead(m memory, h *hooks, r request) []byte {
 	p := r.parameters
 	if len(p) >= 14 && p[1] > 1 {
 		var specs []spec
@@ -288,7 +376,7 @@ func handleRead(m memory, r request) []byte {
 		}
 		var data []byte
 		for i, s := range specs {
-			item, ok := readItemBytes(m, s, i == len(specs)-1)
+			item, ok := readItemBytes(m, h, s, i == len(specs)-1)
 			if !ok {
 				return errorReply(r.sequence, 0x8000)
 			}
@@ -306,7 +394,8 @@ func handleRead(m memory, r request) []byte {
 	if !ok {
 		return errorReply(r.sequence, 0x8001)
 	}
-	rc, data := readArea(m, s.area, s.db, s.start, byteCount(s.wordLen, s.count))
+	rc, data := readItem(m, h, s)
+	defer h.done(s, false, byteCount(s.wordLen, s.count), rc)
 	isBit := s.wordLen == 0x01
 	if isBit && rc == 0xFF {
 		if len(data) > 0 {
@@ -334,7 +423,7 @@ func handleRead(m memory, r request) []byte {
 	return ackData(r.sequence, []byte{0x04, 0x01}, cat([]byte{rc, ts}, be16(n), data))
 }
 
-func writeItemAt(m memory, s spec, dataSec []byte, offset int, last bool) (byte, int) {
+func writeItemAt(m memory, h *hooks, s spec, dataSec []byte, offset int, last bool) (byte, int) {
 	if offset+4 > len(dataSec) {
 		return 0x07, offset
 	}
@@ -353,13 +442,12 @@ func writeItemAt(m memory, s spec, dataSec []byte, offset int, last bool) (byte,
 	if len(w) != n {
 		return 0x07, next
 	}
-	if s.wordLen == 0x01 {
-		return writeBit(m, s.area, s.db, s.start, s.bit, w), next
-	}
-	return writeItem(m, s.area, s.db, s.start, w), next
+	rc := writeAny(m, h, s, w)
+	h.done(s, true, len(w), rc)
+	return rc, next
 }
 
-func handleWrite(m memory, r request) []byte {
+func handleWrite(m memory, h *hooks, r request) []byte {
 	p := r.parameters
 	if len(p) >= 14 && p[1] > 1 {
 		chunks := specChunks(int(p[1]), p[2:])
@@ -370,7 +458,7 @@ func handleWrite(m memory, r request) []byte {
 			if !ok {
 				s = defaultSpec
 			}
-			rcs[i], offset = writeItemAt(m, s, r.data, offset, i == len(chunks)-1)
+			rcs[i], offset = writeItemAt(m, h, s, r.data, offset, i == len(chunks)-1)
 		}
 		return ackData(r.sequence, []byte{0x05, byte(len(chunks))}, rcs)
 	}
@@ -385,12 +473,8 @@ func handleWrite(m memory, r request) []byte {
 	if len(w) == 0 {
 		return errorReply(r.sequence, 0x8001)
 	}
-	var rc byte
-	if s.wordLen == 0x01 {
-		rc = writeBit(m, s.area, s.db, s.start, s.bit, w)
-	} else {
-		rc = writeItem(m, s.area, s.db, s.start, w)
-	}
+	rc := writeAny(m, h, s, w)
+	h.done(s, true, len(w), rc)
 	return ackData(r.sequence, []byte{0x05, 0x01}, []byte{rc})
 }
 
@@ -759,9 +843,10 @@ type session struct {
 
 // state is what one job sees: the shared CPU state and memory, and the client's session.
 type state struct {
-	cpu *byte
-	mem memory
-	ses *session
+	cpu   *byte
+	mem   memory
+	ses   *session
+	hooks *hooks
 }
 
 func startUpload(s state, sequence int, p []byte) []byte {
@@ -960,9 +1045,9 @@ func handle(now Clock, s state, pdu []byte) []byte {
 	case 0xF0:
 		return handleSetup(r)
 	case 0x04:
-		return handleRead(s.mem, r)
+		return handleRead(s.mem, s.hooks, r)
 	case 0x05:
-		return handleWrite(s.mem, r)
+		return handleWrite(s.mem, s.hooks, r)
 	case 0x28:
 		if controlStarts(r.parameters) {
 			*s.cpu = 8

@@ -1,6 +1,7 @@
 package s7
 
 import (
+	"encoding/binary"
 	"fmt"
 	"strings"
 )
@@ -190,6 +191,39 @@ func DecodeBlockInfo(p []byte) (BlockInfo, error) {
 		CodeDate: append([]byte(nil), p[22:28]...), IntfDate: append([]byte(nil), p[28:34]...),
 		Author: fixedASCII(p[42:50]), Family: fixedASCII(p[50:58]), Header: fixedASCII(p[58:66]),
 		Version: p[66], Checksum: w(68),
+	}, nil
+}
+
+// Snap7's TS7CompactBlockInfo (36 bytes) and TS7BlockFooter (56 bytes), src/core/s7_types.h.
+const (
+	compactHeaderSize = 36
+	blockFooterSize   = 56
+)
+
+// DecodePgBlockInfo reads block information from a whole block as FullUpload returns it,
+// without a PLC (Snap7's Cli_GetPgBlockInfo): the 36-byte compact header, whose load size
+// must equal the block's length, the MC7 code and the 56-byte footer with the author,
+// family and name. BlockType and SubBlockType are both the header's sub-block type (0x0A
+// for a DB), as Snap7 reports it; Checksum and Version are 0, as Snap7 leaves them; the
+// dates are the header's 6 bytes (milliseconds, days since 1984), as in DecodeBlockInfo.
+func DecodePgBlockInfo(block []byte) (BlockInfo, error) {
+	if len(block) < compactHeaderSize {
+		return BlockInfo{}, decodeError(len(block), "a block has a 36-byte header")
+	}
+	w := func(i int) int { return int(block[i])<<8 | int(block[i+1]) }
+	if load := int(binary.BigEndian.Uint32(block[8:12])); load != len(block) {
+		return BlockInfo{}, decodeError(8, fmt.Sprintf("block header gives a load size of %d for %d bytes", load, len(block)))
+	}
+	mc7 := w(34)
+	if compactHeaderSize+mc7+blockFooterSize > len(block) {
+		return BlockInfo{}, decodeError(34, fmt.Sprintf("MC7 code of %d bytes leaves no room for the footer", mc7))
+	}
+	footer := block[len(block)-blockFooterSize:]
+	return BlockInfo{
+		BlockType: block[5], SubBlockType: block[5], Flags: block[3], Language: block[4], Number: w(6),
+		LoadSize: len(block), CodeDate: append([]byte(nil), block[16:22]...), IntfDate: append([]byte(nil), block[22:28]...),
+		SBBLength: w(28), LocalData: w(32), MC7Size: mc7,
+		Author: fixedASCII(footer[20:28]), Family: fixedASCII(footer[28:36]), Header: fixedASCII(footer[36:44]),
 	}, nil
 }
 
