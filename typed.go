@@ -2,13 +2,12 @@ package s7
 
 import (
 	"encoding/binary"
-	"errors"
 	"math"
 	"unicode/utf16"
 )
 
-// Typed DB access and process-image forcing: python-snap7's db_read_*/db_write_*,
-// force_bit, cancel_force and read_force_table.
+// Typed DB access, process-image forcing and process image partitions: python-snap7's
+// db_read_*/db_write_*, force_bit, cancel_force and read_process_image_partitions.
 
 func checkBit(bit int, what string) error {
 	if bit < 0 || bit > 7 {
@@ -292,12 +291,15 @@ func EncodeWString(s string, maxLength int) ([]byte, error) {
 	return d, nil
 }
 
-// ForceEntry is one forced bit of the force table (SZL 0x0025).
-type ForceEntry struct {
-	Area       int // 0x81 inputs, 0x82 outputs
-	ByteOffset int
-	Bit        int
-	Value      bool
+// ProcessImagePartition is one record of SZL 0x0025, "assignment of process image partitions
+// to OBs" (Siemens, S7-300/S7-400 system status list). SZL 0x0025 is not a force table: no S7
+// CPU reports forced bits through an SZL.
+type ProcessImagePartition struct {
+	Partition int // process image partition number (0 is OB 1's)
+	// Usage is PPI_use: bit 0 inputs and bit 1 outputs are updated by the system for the OB,
+	// bit 2 inputs and bit 3 outputs by SYNC_PI/SYNC_PO in a clock-synchronous interrupt OB.
+	Usage int
+	OB    int // the OB the partition is assigned to
 }
 
 func checkForce(area Area, bit int) error {
@@ -334,30 +336,47 @@ func (c *Client) CancelForce(area Area, byteOffset, bit int) error {
 	return c.ForceBit(area, byteOffset, bit, false)
 }
 
-// ReadForceTable reads the force table (SZL 0x0025). It is empty when the CPU has none or
-// refuses the list.
-func (c *Client) ReadForceTable() ([]ForceEntry, error) {
-	raw, err := c.ReadSZLRaw(0x0025, 0)
-	if errors.Is(err, ErrPLC) || errors.Is(err, ErrProtocol) {
-		return nil, nil
+// ReadProcessImagePartitions reads which process image partitions are assigned to which OBs
+// (SZL 0x0025). S7-300/S7-400 CPUs answer it; S7-1200/S7-1500 CPUs refuse it (ErrPLC).
+func (c *Client) ReadProcessImagePartitions() ([]ProcessImagePartition, error) {
+	return c.readProcessImagePartitions(0x0025, 0)
+}
+
+// ReadOBProcessImagePartitions reads the process image partitions assigned to one OB
+// (SZL 0x0225).
+func (c *Client) ReadOBProcessImagePartitions(ob int) ([]ProcessImagePartition, error) {
+	if ob < 0 || ob > 0xFFFF {
+		return nil, invalidArgument("OB number %d is out of range", ob)
 	}
+	return c.readProcessImagePartitions(0x0225, uint16(ob))
+}
+
+func (c *Client) readProcessImagePartitions(id, index uint16) ([]ProcessImagePartition, error) {
+	raw, err := c.ReadSZLRaw(id, index)
 	if err != nil {
 		return nil, err
 	}
-	return ParseForceTable(raw), nil
+	return ParseProcessImagePartitions(raw)
 }
 
-// ParseForceTable reads the 8-byte entries of an SZL 0x0025 answer, after its LENTHDR/N_DR
-// header; a short tail is ignored.
-func ParseForceTable(d []byte) []ForceEntry {
+// ParseProcessImagePartitions reads an SZL 0x0025, 0x0125 or 0x0225 answer: the LENTHDR/N_DR
+// header (LENTHDR 4), then N_DR four-byte records (partition, usage, OB, reserved). Bytes after
+// the announced records are ignored.
+func ParseProcessImagePartitions(d []byte) ([]ProcessImagePartition, error) {
 	if len(d) < 4 {
-		return nil
+		return nil, protocolError("SZL 0x0025 reply too short for its header: %d bytes", len(d))
 	}
-	d = d[4:]
-	var entries []ForceEntry
-	for ; len(d) >= 8; d = d[8:] {
-		entries = append(entries, ForceEntry{Area: int(binary.BigEndian.Uint16(d)), ByteOffset: int(binary.BigEndian.Uint16(d[2:])),
-			Bit: int(d[4]), Value: d[5] != 0})
+	length, count := int(binary.BigEndian.Uint16(d)), int(binary.BigEndian.Uint16(d[2:]))
+	if length != 4 {
+		return nil, protocolError("SZL 0x0025 record length is %d, expected 4", length)
 	}
-	return entries
+	if len(d) < 4+4*count {
+		return nil, protocolError("SZL 0x0025 announces %d records but holds %d", count, (len(d)-4)/4)
+	}
+	records := make([]ProcessImagePartition, 0, count)
+	for i := 0; i < count; i++ {
+		r := d[4+4*i:]
+		records = append(records, ProcessImagePartition{Partition: int(r[0]), Usage: int(r[1]), OB: int(r[2])})
+	}
+	return records, nil
 }

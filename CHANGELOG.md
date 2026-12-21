@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Breaking: `ReadForceTable` and `ForceEntry` are gone. SZL 0x0025 is not a force table: Siemens defines it as the
+  assignment of process image partitions to OBs, with 4-byte records, and no S7 CPU reports forced bits through an
+  SZL. `ReadProcessImagePartitions` (SZL 0x0025), `ReadOBProcessImagePartitions` (SZL 0x0225) and
+  `ParseProcessImagePartitions` read it as python-snap7's `read_process_image_partitions` does, and return the
+  CPU's refusal as an error (S7-1200 and S7-1500 CPUs refuse it).
 - Native Snap7 features: asynchronous calls (`AsDBRead` and the other `As*` methods return an `AsyncJob` with
   `Done`, `Completed` and `Wait`; `SetAsCallback`), `Client.ExecTime`, and `DecodePgBlockInfo` (Snap7's
   `Cli_GetPgBlockInfo` layout).
