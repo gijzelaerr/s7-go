@@ -280,11 +280,16 @@ func (s *Server) SetRWAreaCallback(callback RWAreaCallback) {
 func (s *Server) clientHooks(sender uint32, pending *[]Event) *hooks {
 	h := &hooks{
 		before: func(code byte, index int) {
-			for s.locked[areaKey{code, index}] {
+			for s.locked[areaKey{code, index}] && !s.closing {
 				s.areaFree.Wait()
 			}
 		},
-		memory: func() memory { return s.mem },
+		memory: func() memory {
+			if s.closing {
+				return nil // a request that was waiting for a locked area must not touch it
+			}
+			return s.mem
+		},
 		after: func(a Access) {
 			if a.Result == 0xFF {
 				*pending = append(*pending, dataEvent(sender, a))

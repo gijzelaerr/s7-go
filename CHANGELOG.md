@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- `Connect` and the other connect functions stop as soon as their context ends, also after TCP has connected; before,
+  only the TCP connect did. The error matches the context's error with `errors.Is`.
+- Connection and timeout errors wrap their cause, so `errors.Is(err, io.EOF)` or `syscall.ECONNREFUSED` works.
+- `Write`, `WriteMulti` and `EncodeWriteRequest` refuse an unknown `WordLen` instead of panicking.
+- `Partner.Receive` closes the connection when it times out in the middle of a message; before, the rest of that
+  message was read as the next one.
+- `AcceptPartner` no longer takes and drops the next partner that connects after its context ended.
+- `OpenDCP` on Linux: a signal no longer ends a discovery early.
+- Server: `Stop` no longer hangs when a client waits for an area locked with `LockArea`, a second `Start` is refused
+  with `ErrStarted` instead of leaking the first listener, and a failed accept no longer ends the server.
 - Breaking: `ReadForceTable` and `ForceEntry` are gone. SZL 0x0025 is not a force table: Siemens defines it as the
   assignment of process image partitions to OBs, with 4-byte records, and no S7 CPU reports forced bits through an
   SZL. `ReadProcessImagePartitions` (SZL 0x0025), `ReadOBProcessImagePartitions` (SZL 0x0225) and

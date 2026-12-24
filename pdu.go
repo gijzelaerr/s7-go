@@ -100,6 +100,13 @@ func (w WordLen) Size() int {
 	return 0
 }
 
+func (w WordLen) check() error {
+	if w.Size() == 0 {
+		return invalidArgument("unknown word length 0x%02X", byte(w))
+	}
+	return nil
+}
+
 // elementAddressed reports whether the start of a range counts elements (BIT: bits)
 // rather than bytes.
 func (w WordLen) elementAddressed() bool {
@@ -156,8 +163,8 @@ func checkAddressRange(start int, wl WordLen, count int) error {
 	if start < 0 {
 		return invalidArgument("start address must be non-negative, got %d", start)
 	}
-	if wl.Size() == 0 {
-		return invalidArgument("unknown word length 0x%02X", byte(wl))
+	if err := wl.check(); err != nil {
+		return err
 	}
 	if count < 1 {
 		count = 1
@@ -424,6 +431,9 @@ func EncodeWriteRequest(reference uint16, items ...WriteItem) ([]byte, error) {
 	var data []byte
 	for i, it := range items {
 		wl := it.wordLen()
+		if err := wl.check(); err != nil {
+			return nil, err
+		}
 		if len(it.Data) == 0 || len(it.Data)%wl.Size() != 0 {
 			return nil, invalidArgument("write data length %d is not a whole number of %d-byte elements", len(it.Data), wl.Size())
 		}

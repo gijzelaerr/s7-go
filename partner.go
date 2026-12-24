@@ -34,7 +34,8 @@ func ConnectPartner(ctx context.Context, host string, localTSAP, remoteTSAP uint
 
 // AcceptPartner accepts one active partner on ln as the passive end: it confirms the
 // partner's COTP connection request and answers its communication setup, offering at most
-// opts.PDULength.
+// opts.PDULength. When ctx ends first, ln stays open and can be used again; its deadline, if
+// it has one, is cleared.
 func AcceptPartner(ctx context.Context, ln net.Listener, opts *Options) (*Partner, error) {
 	o := opts.withDefaults()
 	type accepted struct {
@@ -50,15 +51,22 @@ func AcceptPartner(ctx context.Context, ln net.Listener, opts *Options) (*Partne
 	select {
 	case a = <-ch:
 	case <-ctx.Done():
-		go func() {
+		drop := func() {
 			if a := <-ch; a.conn != nil {
 				_ = a.conn.Close()
 			}
-		}()
-		return nil, connectionError("accept: %v", ctx.Err())
+		}
+		// end the pending Accept, or it would take the next partner that connects
+		if d, ok := ln.(interface{ SetDeadline(time.Time) error }); ok && d.SetDeadline(time.Unix(1, 0)) == nil {
+			drop()
+			_ = d.SetDeadline(time.Time{})
+		} else {
+			go drop()
+		}
+		return nil, connectionError("accept: %w", ctx.Err())
 	}
 	if a.err != nil {
-		return nil, connectionError("accept: %v", a.err)
+		return nil, connectionError("accept: %w", a.err)
 	}
 	if tcp, ok := a.conn.(*net.TCPConn); ok {
 		_ = tcp.SetNoDelay(true)
@@ -66,8 +74,9 @@ func AcceptPartner(ctx context.Context, ln net.Listener, opts *Options) (*Partne
 	}
 	ic := &isoConn{conn: a.conn, timeout: o.Timeout}
 	p := &Partner{conn: ic, pdu: o.PDULength, duRef: 1, recv: bsendReceiver{counter: 1}, timeout: o.Timeout}
-	if err := p.answerConnection(); err != nil {
-		_ = ic.close()
+	done := closeOnDone(ctx, a.conn)
+	if err := done(p.answerConnection()); err != nil {
+		_ = a.conn.Close()
 		return nil, err
 	}
 	return p, nil
@@ -193,7 +202,8 @@ func (p *Partner) Receive(timeout time.Duration) (PartnerReceived, error) {
 	p.recv.acc, p.recv.fragmented, p.recv.total = nil, false, 0
 	for {
 		frame, err := p.conn.receive()
-		if errors.Is(err, ErrTimeout) && len(p.recv.acc) == 0 && !p.recv.fragmented {
+		var partial *partialFrameError
+		if errors.Is(err, ErrTimeout) && !errors.As(err, &partial) && len(p.recv.acc) == 0 && !p.recv.fragmented {
 			return PartnerReceived{}, err // nothing arrived: the connection stays usable
 		}
 		if err != nil {
