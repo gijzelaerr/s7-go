@@ -232,6 +232,11 @@ func (c *isoConn) writeFrame(payload []byte) error {
 // readFrame reads one TPKT frame and returns its payload.
 func (c *isoConn) readFrame() ([]byte, error) {
 	c.deadline()
+	return c.readFrameBy()
+}
+
+// readFrameBy is readFrame before the deadline already set.
+func (c *isoConn) readFrameBy() ([]byte, error) {
 	var head [4]byte
 	if n, err := io.ReadFull(c.conn, head[:]); err != nil {
 		err = c.wrap(err, "receive")
@@ -267,10 +272,12 @@ func (c *isoConn) send(pdu []byte) error {
 }
 
 // receive reads one S7 PDU, reassembling COTP data TPDUs up to the one that ends it.
+// The timeout bounds the whole PDU, however slowly it arrives.
 func (c *isoConn) receive() ([]byte, error) {
+	c.deadline()
 	var out []byte // not nil once a TPDU has arrived
 	for {
-		payload, err := c.readFrame()
+		payload, err := c.readFrameBy()
 		if err != nil {
 			if out != nil {
 				err = &partialFrameError{err}

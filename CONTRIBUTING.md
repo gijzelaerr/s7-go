@@ -33,6 +33,17 @@ python -m pip install "python-snap7 @ git+https://github.com/gijzelaerr/python-s
 python integration/run.py
 ```
 
+## Stress test
+
+`integration/stress.py` puts the client behind a proxy that delays, drops, repeats and damages the replies of the
+python-snap7 emulator, and checks that it never hangs, crashes or returns data of the wrong size, and that it recovers
+(CI runs it once a week, not on pull requests):
+
+```console
+go build -race -o bin/stress ./internal/stress
+python integration/stress.py -- bin/stress
+```
+
 ## Native Snap7
 
 `integration/snap7_compat.py` (Linux and macOS, needs a C++ compiler and git) clones
