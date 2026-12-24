@@ -146,3 +146,25 @@ func TestServerStopWithLockedArea(t *testing.T) {
 	}
 	_ = srv.Stop()
 }
+
+// The timeout bounds a whole reply: empty data TPDUs that never end it, each within the timeout, must not extend it.
+func TestTricklingReplyTimesOut(t *testing.T) {
+	near, far := net.Pipe()
+	defer far.Close()
+	c := &isoConn{conn: near, timeout: 200 * time.Millisecond}
+	go func() {
+		for {
+			if _, err := far.Write([]byte{3, 0, 0, 7, 2, 0xF0, 0}); err != nil {
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}()
+	start := time.Now()
+	if _, err := c.receive(); !errors.Is(err, ErrTimeout) {
+		t.Fatalf("error %v", err)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("receive returned after %v", d)
+	}
+}

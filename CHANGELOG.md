@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The client's the timeout bounds a whole reply. Before, every byte or fragment that arrived restarted it, so a PLC that
+  trickled its reply could hold a call for minutes.
 - `Connect` and the other connect functions stop as soon as their context ends, also after TCP has connected; before,
   only the TCP connect did. The error matches the context's error with `errors.Is`.
 - Connection and timeout errors wrap their cause, so `errors.Is(err, io.EOF)` or `syscall.ECONNREFUSED` works.
