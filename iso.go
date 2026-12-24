@@ -214,7 +214,7 @@ func (c *isoConn) wrap(err error, what string) error {
 	if errors.As(err, &ne) && ne.Timeout() {
 		return fmt.Errorf("%w: %s", ErrTimeout, what)
 	}
-	return fmt.Errorf("%w: %s: %v", ErrConnection, what, err)
+	return fmt.Errorf("%w: %s: %w", ErrConnection, what, err)
 }
 
 func (c *isoConn) writeFrame(payload []byte) error {
@@ -233,8 +233,12 @@ func (c *isoConn) writeFrame(payload []byte) error {
 func (c *isoConn) readFrame() ([]byte, error) {
 	c.deadline()
 	var head [4]byte
-	if _, err := io.ReadFull(c.conn, head[:]); err != nil {
-		return nil, c.wrap(err, "receive")
+	if n, err := io.ReadFull(c.conn, head[:]); err != nil {
+		err = c.wrap(err, "receive")
+		if n > 0 {
+			err = &partialFrameError{err}
+		}
+		return nil, err
 	}
 	if head[0] != 3 {
 		return nil, connectionError("invalid TPKT version %d", head[0])
@@ -245,10 +249,17 @@ func (c *isoConn) readFrame() ([]byte, error) {
 	}
 	payload := make([]byte, n-tpktHeaderSize)
 	if _, err := io.ReadFull(c.conn, payload); err != nil {
-		return nil, c.wrap(err, "receive")
+		return nil, &partialFrameError{c.wrap(err, "receive")}
 	}
 	return payload, nil
 }
+
+// partialFrameError is a failure in the middle of a message: what is left of it would be read
+// as the start of the next one, so the connection cannot be used any more, even after a timeout.
+type partialFrameError struct{ err error }
+
+func (e *partialFrameError) Error() string { return e.err.Error() }
+func (e *partialFrameError) Unwrap() error { return e.err }
 
 // send sends one S7 PDU in a COTP data TPDU.
 func (c *isoConn) send(pdu []byte) error {
@@ -257,10 +268,13 @@ func (c *isoConn) send(pdu []byte) error {
 
 // receive reads one S7 PDU, reassembling COTP data TPDUs up to the one that ends it.
 func (c *isoConn) receive() ([]byte, error) {
-	var out []byte
+	var out []byte // not nil once a TPDU has arrived
 	for {
 		payload, err := c.readFrame()
 		if err != nil {
+			if out != nil {
+				err = &partialFrameError{err}
+			}
 			return nil, err
 		}
 		if len(payload) < 3 || payload[0] != 2 || payload[1] != cotpDT {
@@ -271,6 +285,9 @@ func (c *isoConn) receive() ([]byte, error) {
 		}
 		if payload[2]&0x7F != 0 {
 			return nil, connectionError("invalid class 0 COTP TPDU number")
+		}
+		if out == nil {
+			out = make([]byte, 0, len(payload)-3)
 		}
 		out = append(out, payload[3:]...)
 		if len(out) > maxReassembly {
@@ -304,33 +321,48 @@ func (c *isoConn) close() error {
 	return c.conn.Close()
 }
 
-// dialISO opens TCP and the COTP connection. It returns the connection and the TPDU size
-// the peer confirmed (0 when it named none).
+// closeOnDone closes conn if ctx ends before the returned function is called with the
+// outcome of what ran in between; that function then returns ctx's error instead.
+func closeOnDone(ctx context.Context, conn net.Conn) func(err error) error {
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	return func(err error) error {
+		if !stop() && ctx.Err() != nil {
+			return connectionError("connect: %w", ctx.Err())
+		}
+		return err
+	}
+}
+
+// dialISO opens TCP and the COTP connection.
 func dialISO(ctx context.Context, address string, cr []byte, timeout time.Duration) (*isoConn, error) {
 	d := net.Dialer{Timeout: timeout, KeepAlive: 60 * time.Second}
 	conn, err := d.DialContext(ctx, "tcp", address)
 	if err != nil {
-		return nil, connectionError("TCP connection to %s failed: %v", address, err)
+		return nil, connectionError("TCP connection to %s failed: %w", address, err)
 	}
 	if tcp, ok := conn.(*net.TCPConn); ok {
 		_ = tcp.SetNoDelay(true)
 	}
 	c := &isoConn{conn: conn, timeout: timeout}
-	if deadline, ok := ctx.Deadline(); ok {
-		_ = conn.SetDeadline(deadline)
-	}
-	if err := c.writeFrame(cr); err != nil {
+	done := closeOnDone(ctx, conn)
+	if err := done(c.requestConnection(cr)); err != nil {
 		_ = conn.Close()
 		return nil, err
+	}
+	return c, nil
+}
+
+// requestConnection sends a COTP connection request and reads its confirmation.
+func (c *isoConn) requestConnection(cr []byte) error {
+	if err := c.writeFrame(cr); err != nil {
+		return err
 	}
 	payload, err := c.readFrame()
 	if err != nil {
-		_ = conn.Close()
-		return nil, err
+		return err
 	}
 	if _, err := decodeConnectionConfirm(payload); err != nil {
-		_ = conn.Close()
-		return nil, connectionError("%v", err)
+		return connectionError("%w", err)
 	}
-	return c, nil
+	return nil
 }

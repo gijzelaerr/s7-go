@@ -107,24 +107,31 @@ func dial(ctx context.Context, host string, cr []byte, o Options) (*Client, erro
 		return nil, err
 	}
 	c := &Client{conn: conn, opts: o}
-	ref := c.nextReference()
-	req, err := EncodeSetupCommunication(ref, SetupCommunication{MaxAmqCaller: 1, MaxAmqCallee: 1, PDULength: uint16(o.PDULength)})
-	if err != nil {
-		_ = conn.close()
+	done := closeOnDone(ctx, conn.conn)
+	if err := done(c.setup()); err != nil {
+		_ = conn.conn.Close()
 		return nil, err
+	}
+	return c, nil
+}
+
+// setup negotiates the PDU length.
+func (c *Client) setup() error {
+	ref := c.nextReference()
+	req, err := EncodeSetupCommunication(ref, SetupCommunication{MaxAmqCaller: 1, MaxAmqCallee: 1, PDULength: uint16(c.opts.PDULength)})
+	if err != nil {
+		return err
 	}
 	resp, err := c.exchangeResponse(ref, req)
 	if err != nil {
-		_ = conn.close()
-		return nil, err
+		return err
 	}
 	setup, err := DecodeSetupCommunication(ref, resp)
 	if err != nil {
-		_ = conn.close()
-		return nil, err
+		return err
 	}
 	c.pdu = int(setup.PDULength)
-	return c, nil
+	return nil
 }
 
 // Close closes the connection.
@@ -308,6 +315,9 @@ func (c *Client) Write(item Item, data []byte) error {
 
 func (c *Client) writeUntimed(item Item, data []byte) error {
 	wl := item.wordLen()
+	if err := wl.check(); err != nil {
+		return err
+	}
 	if len(data) == 0 || len(data)%wl.Size() != 0 {
 		return invalidArgument("write data length %d is not a whole number of %d-byte elements", len(data), wl.Size())
 	}
@@ -485,6 +495,9 @@ func (c *Client) WriteMulti(items []WriteItem) ([]ItemResult, error) {
 func (c *Client) writeMultiUntimed(items []WriteItem) ([]ItemResult, error) {
 	for _, it := range items {
 		wl := it.wordLen()
+		if err := wl.check(); err != nil {
+			return nil, err
+		}
 		if len(it.Data) == 0 || len(it.Data)%wl.Size() != 0 {
 			return nil, invalidArgument("write data length %d is not a whole number of %d-byte elements", len(it.Data), wl.Size())
 		}

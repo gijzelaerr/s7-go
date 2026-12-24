@@ -58,7 +58,7 @@ func invalidArgument(format string, args ...any) error {
 }
 
 func connectionError(format string, args ...any) error {
-	return fmt.Errorf("%w: %s", ErrConnection, fmt.Sprintf(format, args...))
+	return fmt.Errorf("%w: %w", ErrConnection, fmt.Errorf(format, args...))
 }
 
 func timeoutError(format string, args ...any) error {

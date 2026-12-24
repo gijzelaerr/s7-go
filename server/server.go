@@ -18,6 +18,7 @@ const (
 // Server is an S7 server emulator on TCP. Register memory areas, then Start it.
 // Every client shares the areas and the CPU state; uploads and downloads are per client.
 type Server struct {
+	startMu  sync.Mutex // Start and Stop take turns; taken before mu
 	mu       sync.Mutex
 	mem      memory
 	cpu      byte
@@ -26,7 +27,7 @@ type Server struct {
 	wg       sync.WaitGroup
 	closing  bool
 	locked   map[areaKey]bool
-	areaFree *sync.Cond // on mu: an area was unlocked
+	areaFree *sync.Cond // on mu: an area was unlocked, or the server is stopping
 
 	eventMu    sync.Mutex // the queue, the masks and the callbacks
 	queue      []Event
@@ -136,8 +137,17 @@ func (s *Server) SetCPUState(state byte) {
 }
 
 // Start listens on address ("127.0.0.1:0" for a free port, ":102" as a PLC) and serves
-// clients until Stop. It returns the address it listens on.
+// clients until Stop. It returns the address it listens on. A server that is already started
+// is refused with ErrStarted.
 func (s *Server) Start(address string) (net.Addr, error) {
+	s.startMu.Lock()
+	defer s.startMu.Unlock()
+	s.mu.Lock()
+	started := s.ln != nil
+	s.mu.Unlock()
+	if started {
+		return nil, ErrStarted
+	}
 	ln, err := net.Listen("tcp", address)
 	if err != nil {
 		s.emitCode(EvcListenerCannotStart, 0)
@@ -152,11 +162,18 @@ func (s *Server) Start(address string) (net.Addr, error) {
 	return ln.Addr(), nil
 }
 
+// ErrStarted is returned by Start for a server that is already started.
+var ErrStarted = errors.New("server: already started")
+
 // Stop closes the listener and every connection and waits for them to end.
 func (s *Server) Stop() error {
+	s.startMu.Lock()
+	defer s.startMu.Unlock()
 	s.mu.Lock()
 	s.closing = true
 	ln := s.ln
+	s.ln = nil
+	s.areaFree.Broadcast() // a client waiting for a locked area gives up
 	for c := range s.conns {
 		_ = c.Close()
 	}
@@ -177,7 +194,18 @@ func (s *Server) accept(ln net.Listener) {
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
-			return
+			s.mu.Lock()
+			closing := s.closing
+			s.mu.Unlock()
+			if closing || errors.Is(err, net.ErrClosed) {
+				return
+			}
+			// out of file descriptors, or a client that has gone already: keep serving
+			if s.Logger != nil {
+				s.Logger.Warn("S7 server accept failed", "error", err)
+			}
+			time.Sleep(10 * time.Millisecond)
+			continue
 		}
 		sender := senderOf(conn.RemoteAddr())
 		s.mu.Lock()

@@ -186,7 +186,7 @@ func (t *PPITransport) readExact(n int) ([]byte, error) {
 				break
 			}
 			if err != nil && !errors.Is(err, io.EOF) && !isTimeoutErr(err) {
-				return nil, fmt.Errorf("%w: %v", ErrConnection, err)
+				return nil, fmt.Errorf("%w: %w", ErrConnection, err)
 			}
 			return nil, errPPITimeout
 		}
@@ -236,7 +236,7 @@ func (t *PPITransport) readFrame() (PPIFrame, error) {
 func (t *PPITransport) write(frame []byte) error {
 	n, err := t.Port.Write(frame)
 	if err != nil {
-		return fmt.Errorf("%w: PPI serial write: %v", ErrConnection, err)
+		return fmt.Errorf("%w: PPI serial write: %w", ErrConnection, err)
 	}
 	if n != len(frame) {
 		return connectionError("Short PPI serial write (%d/%d bytes)", n, len(frame))
