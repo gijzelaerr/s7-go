@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.2.0 (2026-12-25)
 
 - Reading is up to 3 times as fast on an S7-1200 or S7-1500, for reads that take several requests. The client sends up
   to 8 read requests before it waits for the first reply; the new `Options.MaxParallel` changes that, and the PLC
