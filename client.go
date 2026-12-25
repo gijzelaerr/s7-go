@@ -23,8 +23,12 @@ type Options struct {
 	ConnectionType int
 	// LocalTSAP is the calling TSAP; 0 means 0x0100.
 	LocalTSAP uint16
-	// PDULength is the PDU length asked for at setup; 0 means 480.
+	// PDULength is the PDU length asked for at setup; the PLC grants at most its own. 0 means 960.
 	PDULength int
+	// MaxParallel is how many read requests may be on their way at once. It is asked for at
+	// setup and the PLC grants at most its own number (an S7-1215C and an S7-1512SP: 3).
+	// 0 means 8; 1 sends one request at a time. Writes always go one at a time.
+	MaxParallel int
 	// TPDUSizeExponent is the COTP TPDU size asked for, as a power of two; 0 means 10 (1024 bytes).
 	TPDUSizeExponent byte
 }
@@ -47,7 +51,10 @@ func (o *Options) withDefaults() Options {
 		v.LocalTSAP = 0x0100
 	}
 	if v.PDULength == 0 {
-		v.PDULength = 480
+		v.PDULength = 960
+	}
+	if v.MaxParallel == 0 {
+		v.MaxParallel = 8
 	}
 	if v.TPDUSizeExponent == 0 {
 		v.TPDUSizeExponent = 0x0A
@@ -62,6 +69,7 @@ type Client struct {
 	conn      *isoConn
 	reference uint16
 	pdu       int
+	parallel  int // read requests the PLC takes at once
 	opts      Options
 	execTime  atomic.Int64 // nanoseconds
 	asMu      sync.Mutex
@@ -102,6 +110,9 @@ func dial(ctx context.Context, host string, cr []byte, o Options) (*Client, erro
 	if o.PDULength < 240 || o.PDULength > 0xFFFF {
 		return nil, invalidArgument("PDU length %d out of range", o.PDULength)
 	}
+	if o.MaxParallel < 1 || o.MaxParallel > 0xFFFF {
+		return nil, invalidArgument("MaxParallel %d out of range", o.MaxParallel)
+	}
 	conn, err := dialISO(ctx, net.JoinHostPort(host, strconv.Itoa(o.Port)), cr, o.Timeout)
 	if err != nil {
 		return nil, err
@@ -118,7 +129,8 @@ func dial(ctx context.Context, host string, cr []byte, o Options) (*Client, erro
 // setup negotiates the PDU length.
 func (c *Client) setup() error {
 	ref := c.nextReference()
-	req, err := EncodeSetupCommunication(ref, SetupCommunication{MaxAmqCaller: 1, MaxAmqCallee: 1, PDULength: uint16(c.opts.PDULength)})
+	jobs := uint16(c.opts.MaxParallel)
+	req, err := EncodeSetupCommunication(ref, SetupCommunication{MaxAmqCaller: jobs, MaxAmqCallee: jobs, PDULength: uint16(c.opts.PDULength)})
 	if err != nil {
 		return err
 	}
@@ -131,6 +143,7 @@ func (c *Client) setup() error {
 		return err
 	}
 	c.pdu = int(setup.PDULength)
+	c.parallel = max(1, min(int(setup.MaxAmqCaller), int(setup.MaxAmqCallee), c.opts.MaxParallel))
 	return nil
 }
 
@@ -220,6 +233,85 @@ func (c *Client) job(build func(ref uint16) ([]byte, error)) (uint16, Response, 
 	return ref, resp, err
 }
 
+// readJobs sends n read requests and hands each reply to handle, which may see them out of
+// order. As many requests are on their way at once as the PLC agreed to. After a failure
+// nothing more is sent, but the replies still on their way are read, so that the connection
+// stays usable; the failure of the earliest request is returned.
+func (c *Client) readJobs(n int, build func(i int, ref uint16) ([]byte, error), handle func(i int, ref uint16, resp Response) error) error {
+	if n == 1 || c.parallel <= 1 {
+		for i := range n {
+			ref, resp, err := c.job(func(ref uint16) ([]byte, error) { return build(i, ref) })
+			if err == nil {
+				err = handle(i, ref, resp)
+			}
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	pending := make(map[uint16]int, c.parallel)
+	burst := make([][]byte, 0, c.parallel)
+	var failure error
+	failed := n // the request failure belongs to
+	fail := func(i int, err error) {
+		if i < failed {
+			failed, failure = i, err
+		}
+	}
+	for next, stale := 0, 0; ; {
+		burst = burst[:0]
+		for next < n && failure == nil && len(pending) < c.parallel {
+			ref := c.nextReference()
+			req, err := build(next, ref)
+			if err != nil {
+				fail(next, err)
+				break
+			}
+			pending[ref] = next
+			burst = append(burst, req)
+			next++
+		}
+		if len(pending) == 0 {
+			return failure
+		}
+		if c.conn == nil {
+			return connectionError("not connected")
+		}
+		if len(burst) > 0 {
+			if err := c.conn.send(burst...); err != nil {
+				return c.failed(err)
+			}
+		}
+		pdu, err := c.conn.receive()
+		if err != nil {
+			return c.failed(err)
+		}
+		i, ref, known := 0, uint16(0), false
+		if len(pdu) >= 6 && pdu[0] == protocolID {
+			ref = binary.BigEndian.Uint16(pdu[4:6])
+			i, known = pending[ref]
+		}
+		if !known {
+			if stale++; stale > 3 {
+				return c.failed(connectionError("the replies do not answer the requests"))
+			}
+			continue
+		}
+		stale = 0
+		delete(pending, ref)
+		resp, err := DecodeResponse(pdu)
+		if err == nil {
+			err = handle(i, ref, resp)
+		}
+		if err != nil {
+			fail(i, err)
+		}
+	}
+}
+
 // ExchangePDU sends a raw S7 PDU and returns the next PDU received, as python-snap7's
 // iso_exchange_buffer does.
 func (c *Client) ExchangePDU(pdu []byte) ([]byte, error) {
@@ -286,22 +378,25 @@ func (c *Client) readUntimed(item Item) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := make([]byte, 0, item.Bytes())
-	for done := 0; done < item.Count; {
-		part := item
-		part.WordLen = wl
-		part.Start = item.Start + done*addressStep(wl)
-		part.Count = min(chunk, item.Count-done)
-		ref, resp, err := c.job(func(ref uint16) ([]byte, error) { return EncodeReadRequest(ref, part) })
-		if err != nil {
-			return nil, err
-		}
-		data, err := DecodeReadResponse(ref, part, resp)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, data...)
-		done += part.Count
+	part := func(i int) Item {
+		p := item
+		p.WordLen = wl
+		p.Start = item.Start + i*chunk*addressStep(wl)
+		p.Count = min(chunk, item.Count-i*chunk)
+		return p
+	}
+	out := make([]byte, item.Bytes())
+	err = c.readJobs((item.Count+chunk-1)/chunk,
+		func(i int, ref uint16) ([]byte, error) { return EncodeReadRequest(ref, part(i)) },
+		func(i int, ref uint16, resp Response) error {
+			data, err := DecodeReadResponse(ref, part(i), resp)
+			if err == nil {
+				copy(out[i*chunk*wl.Size():], data)
+			}
+			return err
+		})
+	if err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -454,7 +549,7 @@ func (c *Client) readMultiUntimed(items []Item) ([]ItemResult, error) {
 			return nil, invalidArgument("item of %d bytes does not fit one PDU of %d bytes", it.Bytes(), c.pdu)
 		}
 	}
-	results := make([]ItemResult, 0, len(items))
+	var batches [][2]int
 	for start := 0; start < len(items); {
 		reqSize, respSize, end := 12, 14, start
 		for end < len(items) && end-start < maxItems {
@@ -470,17 +565,21 @@ func (c *Client) readMultiUntimed(items []Item) ([]ItemResult, error) {
 			respSize += n
 			end++
 		}
-		batch := items[start:end]
-		ref, resp, err := c.job(func(ref uint16) ([]byte, error) { return EncodeReadRequest(ref, batch...) })
-		if err != nil {
-			return nil, err
-		}
-		rs, err := DecodeMultiReadResponse(ref, batch, resp)
-		if err != nil {
-			return nil, err
-		}
-		results = append(results, rs...)
+		batches = append(batches, [2]int{start, end})
 		start = end
+	}
+	results := make([]ItemResult, len(items))
+	err := c.readJobs(len(batches),
+		func(i int, ref uint16) ([]byte, error) {
+			return EncodeReadRequest(ref, items[batches[i][0]:batches[i][1]]...)
+		},
+		func(i int, ref uint16, resp Response) error {
+			rs, err := DecodeMultiReadResponse(ref, items[batches[i][0]:batches[i][1]], resp)
+			copy(results[batches[i][0]:], rs)
+			return err
+		})
+	if err != nil {
+		return nil, err
 	}
 	return results, nil
 }
