@@ -233,10 +233,10 @@ func TestSnap7AsyncAndLocks(t *testing.T) {
 		t.Error("exec time before any operation")
 	}
 	var mu sync.Mutex
-	var ops []Op
+	ops := map[Op]int{}
 	c.SetAsCallback(func(op Op, err error) {
 		mu.Lock()
-		ops = append(ops, op)
+		ops[op]++
 		mu.Unlock()
 	})
 	ctx := context.Background()
@@ -250,11 +250,18 @@ func TestSnap7AsyncAndLocks(t *testing.T) {
 	if _, err := c.AsDBRead(99, 0, 1).Wait(ctx); !errors.Is(err, ErrPLC) {
 		t.Errorf("refused job: %v", err)
 	}
-	mu.Lock()
-	if len(ops) != 3 || ops[0] != OpWriteArea || ops[1] != OpReadArea {
+	// Each callback runs on its job's goroutine, so it may come after Wait returns.
+	called := func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return ops[OpWriteArea] == 1 && ops[OpReadArea] == 2
+	}
+	for deadline := time.Now().Add(5 * time.Second); !called() && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
+	}
+	if !called() {
 		t.Errorf("callback ops %v", ops)
 	}
-	mu.Unlock()
 
 	// a locked area holds off the job until it is unlocked
 	if err := srv.LockArea(server.AreaDB, 7); !errors.Is(err, server.ErrAreaNotRegistered) {

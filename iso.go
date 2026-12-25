@@ -1,6 +1,7 @@
 package s7
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -190,6 +191,7 @@ func decodeConnectionConfirm(data []byte) (connectionConfirm, error) {
 // isoConn is an ISO-on-TCP connection: TPKT frames carrying COTP data TPDUs.
 type isoConn struct {
 	conn    net.Conn
+	in      *bufio.Reader // reads conn; use reader()
 	timeout time.Duration
 	mu      sync.Mutex
 	closed  bool
@@ -197,6 +199,14 @@ type isoConn struct {
 
 // maxReassembly bounds a COTP data unit reassembled from several TPDUs.
 const maxReassembly = 1 << 20
+
+// reader buffers what arrives, so that a frame takes one system call, not two.
+func (c *isoConn) reader() *bufio.Reader {
+	if c.in == nil {
+		c.in = bufio.NewReaderSize(c.conn, 8192)
+	}
+	return c.in
+}
 
 func (c *isoConn) deadline() {
 	if c.timeout > 0 {
@@ -238,7 +248,7 @@ func (c *isoConn) readFrame() ([]byte, error) {
 // readFrameBy is readFrame before the deadline already set.
 func (c *isoConn) readFrameBy() ([]byte, error) {
 	var head [4]byte
-	if n, err := io.ReadFull(c.conn, head[:]); err != nil {
+	if n, err := io.ReadFull(c.reader(), head[:]); err != nil {
 		err = c.wrap(err, "receive")
 		if n > 0 {
 			err = &partialFrameError{err}
@@ -253,7 +263,7 @@ func (c *isoConn) readFrameBy() ([]byte, error) {
 		return nil, connectionError("invalid TPKT length %d", n)
 	}
 	payload := make([]byte, n-tpktHeaderSize)
-	if _, err := io.ReadFull(c.conn, payload); err != nil {
+	if _, err := io.ReadFull(c.reader(), payload); err != nil {
 		return nil, &partialFrameError{c.wrap(err, "receive")}
 	}
 	return payload, nil
@@ -266,9 +276,26 @@ type partialFrameError struct{ err error }
 func (e *partialFrameError) Error() string { return e.err.Error() }
 func (e *partialFrameError) Unwrap() error { return e.err }
 
-// send sends one S7 PDU in a COTP data TPDU.
-func (c *isoConn) send(pdu []byte) error {
-	return c.writeFrame(concat([]byte{2, cotpDT, 0x80}, pdu))
+// send sends S7 PDUs, each in a COTP data TPDU of its own, with one write.
+func (c *isoConn) send(pdus ...[]byte) error {
+	size := 0
+	for _, pdu := range pdus {
+		size += tpktMinFrame + len(pdu)
+	}
+	out := make([]byte, 0, size)
+	for _, pdu := range pdus {
+		n := tpktMinFrame + len(pdu)
+		if n > tpktMaxFrame {
+			return invalidArgument("TPKT frame of %d bytes out of range", n)
+		}
+		out = append(out, 3, 0, byte(n>>8), byte(n), 2, cotpDT, 0x80)
+		out = append(out, pdu...)
+	}
+	c.deadline()
+	if _, err := c.conn.Write(out); err != nil {
+		return c.wrap(err, "send")
+	}
+	return nil
 }
 
 // receive reads one S7 PDU, reassembling COTP data TPDUs up to the one that ends it.
@@ -294,6 +321,9 @@ func (c *isoConn) receive() ([]byte, error) {
 			return nil, connectionError("invalid class 0 COTP TPDU number")
 		}
 		if out == nil {
+			if payload[2]&0x80 != 0 {
+				return payload[3:], nil
+			}
 			out = make([]byte, 0, len(payload)-3)
 		}
 		out = append(out, payload[3:]...)
