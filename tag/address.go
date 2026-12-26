@@ -495,12 +495,12 @@ func (t Tag) String() string {
 	off := strconv.Itoa(t.Offset)
 	if t.Area == AreaDB {
 		if t.Datatype == boolType {
-			return "DB" + strconv.Itoa(t.DB) + ".DBX" + off + "." + strconv.Itoa(t.Bit) + ":BOOL"
+			return "DB" + strconv.Itoa(t.DB) + ".DBX" + off + "." + strconv.Itoa(t.Bit) + ":" + typePart
 		}
 		return "DB" + strconv.Itoa(t.DB) + ":" + off + ":" + typePart
 	}
 	if t.Datatype == boolType {
-		return areaPrefix(t.Area) + off + "." + strconv.Itoa(t.Bit) + ":BOOL"
+		return areaPrefix(t.Area) + off + "." + strconv.Itoa(t.Bit) + ":" + typePart
 	}
 	return areaPrefix(t.Area) + off + ":" + typePart
 }
