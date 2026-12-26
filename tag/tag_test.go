@@ -16,6 +16,8 @@ func TestParse(t *testing.T) {
 	}{
 		{"DB1.DBX0.3:BOOL", PLC4X, Tag{AreaDB, 1, 0, 3, "BOOL", 1}, "DB1.DBX0.3:BOOL", "DB1,X0.3"},
 		{"db1:10:real[5]", PLC4X, Tag{AreaDB, 1, 10, 0, "REAL", 5}, "DB1:10:REAL[5]", ""},
+		{"DB1.DBX9.4:BOOL[6]", PLC4X, Tag{AreaDB, 1, 9, 4, "BOOL", 6}, "DB1.DBX9.4:BOOL[6]", ""},
+		{"i0.0:bool[16]", PLC4X, Tag{AreaPE, 0, 0, 0, "BOOL", 16}, "I0.0:BOOL[16]", ""},
 		{"%MW20:WORD", PLC4X, Tag{AreaMK, 0, 20, 0, "WORD", 1}, "M20:WORD", "MW20"},
 		{"DB2:4:STRING[10]", PLC4X, Tag{AreaDB, 2, 4, 0, "STRING[10]", 1}, "DB2:4:STRING[10]", "DB2,S4.10"},
 		{"DB1,R4", NodeS7, Tag{AreaDB, 1, 4, 0, "REAL", 1}, "DB1:4:REAL", "DB1,R4"},
